@@ -73,10 +73,10 @@ export function computeClimate(input, options = {}) {
     // heights from the official 10M 1-degree climate grid, and a separately
     // identified approximation of mean total height. Disabled by default.
     // This does not change the canonical generator's normal execution.
-    const surface = o.researchFluxDiagnostics === true && o.researchSurfaceOverride
+    const surface = o.researchUseSurfaceOverride === true && o.researchSurfaceOverride
         ? o.researchSurfaceOverride
         : aggregateSurface(grid, lat, lon, input.elevKm, land);
-    if (o.researchFluxDiagnostics === true && o.researchSurfaceOverride) {
+    if (o.researchUseSurfaceOverride === true && o.researchSurfaceOverride) {
         for (const name of ["landFrac", "meanLandKm", "meanKm"]) {
             if (!surface[name] || surface[name].length !== G)
                 throw new Error("researchSurfaceOverride: invalid " + name);
