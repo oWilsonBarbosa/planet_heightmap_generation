@@ -67,12 +67,15 @@ const idx=(c,m)=>m*G+c;
 const compare=(key,canonical)=>{
   let ww=0,bias=0,sq=0,a=0,b=0,min=Infinity,max=-Infinity;
   const model=output.months[key];
+  const lapse=exact.lapseRateCPerKm;
   for(let j=0;j<g.h;j++){
     const w=rowWeight(j);
     for(let i=0;i<g.w;i++){
       const c=j*g.w+i;
       for(let m=0;m<12;m++){
-        const x=model[idx(c,m)],target=canonical[c][m];
+        const raw=model[idx(c,m)];
+        const x=key==='T' ? raw+lapse*Math.max(0,Number.isFinite(surface.meanLandKm[c])?surface.meanLandKm[c]:0) : raw;
+        const target=canonical[c][m];
         if(!Number.isFinite(x)||!Number.isFinite(target))throw Error('NaN comparison at '+c+','+m);
         const dif=x-target;
         ww+=w;bias+=w*dif;sq+=w*dif*dif;a+=w*x;b+=w*target;
@@ -98,12 +101,12 @@ const result={
   rain:diagnostics.rain.researchP3,
   energy:diagnostics.temperature.researchP3,
   differencesFromNativeMonthly:{
-    temperatureModelAtReferenceHeight_vs_CanonicalTsl:t,
+    temperatureSeaLevelCorrected_vs_CanonicalTsl:t,
     precipitation_vs_CanonicalP:p,
   },
   warning:'Fluxes refer to a replay with approximated pre-carve meanKm, not the exact 10M pre-carve climate. Original meanKm was not exported. P-E and SW-OLR residuals are not globally closed water/energy budgets.',
 };
-for(const grp of [result.rain,result.energy,result.differencesFromNativeMonthly.temperatureModelAtReferenceHeight_vs_CanonicalTsl,result.differencesFromNativeMonthly.precipitation_vs_CanonicalP]){
+for(const grp of [result.rain,result.energy,result.differencesFromNativeMonthly.temperatureSeaLevelCorrected_vs_CanonicalTsl,result.differencesFromNativeMonthly.precipitation_vs_CanonicalP]){
   for(const [k,v] of Object.entries(grp))if(typeof v==='number'&&!Number.isFinite(v))throw Error('Invalid '+k);
 }
 process.stdout.write(JSON.stringify(result,null,2)+'\n');
