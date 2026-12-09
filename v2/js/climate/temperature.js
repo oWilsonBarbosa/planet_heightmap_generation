@@ -378,6 +378,11 @@ export function energyBalanceTemperature({ tiltDeg = 23.44 } = {}) {
         const C = new Float64Array(G);
         const stats = [];
         const prof = { setup: performance.now() - t0, forcing: 0, operator: 0, solve: 0, output: 0 };
+        // RESEARCH P3 — optional read-only diagnostics of the seasonal energy solver.
+        // Report flux terms, never reinterpret them as closed physical conservation.
+        const p3Enabled = ctx.options?.researchFluxDiagnostics === true;
+        let researchP3 = null;
+        const p3Weight = (c) => Math.cos(g.lat[Math.floor(c / w)] * Math.PI / 180);
         let tp;
         for (let it = 0; it < outer; it++) {
             tp = performance.now();
@@ -392,6 +397,11 @@ export function energyBalanceTemperature({ tiltDeg = 23.44 } = {}) {
                 surfKm[c] = Math.max(landKm[c], P.TEMP_ICE_DOME_KM * perennial[c]);
             }
             if (snowOn) snowBudget();
+            if (p3Enabled && it === outer - 1) {
+                researchP3 = { phase: "temperature-final-iteration", gridStepDeg: g.step,
+                    absorbedSolar_Wm2: 0, topSolar_Wm2: 0, oceanHeating_Wm2: 0,
+                    windTransport_Wm2: 0, snowLatent_Wm2: 0, areaWeight: 0 };
+            }
             // (open land beyond the tree line, from this round's temperature, for its dry snow's whiteness: below)
             const openW = P.TEMP_SNOW_ALBEDO_OPEN > 0 && coverK ? new Float64Array(G) : null;
             if (openW) for (let c = 0; c < G; c++) {
@@ -448,6 +458,12 @@ export function energyBalanceTemperature({ tiltDeg = 23.44 } = {}) {
                         if (cloudT) alb += f * (1 - sLa) * cloudT[k * G + c];          // clouds over snow-free land
                         snowYear[c] += sL / NT;
                         let gF = q * (1 - alb);
+                        if (researchP3) {
+                            const wt = p3Weight(c) / NT;
+                            researchP3.areaWeight += wt;
+                            researchP3.absorbedSolar_Wm2 += wt * gF;
+                            researchP3.topSolar_Wm2 += wt * q;
+                        }
                         if (winds && gamma) {                   // the seasonal part of the winds' heat carrying
                             const du = uT[k * G + c], dv = vT[k * G + c];
                             const Tw = Tk[j * w + (i === 0 ? w - 1 : i - 1)], Te = Tk[j * w + (i === w - 1 ? 0 : i + 1)];
@@ -455,10 +471,19 @@ export function energyBalanceTemperature({ tiltDeg = 23.44 } = {}) {
                             let gy = 0;
                             if (dv > 0 && j < h - 1) gy = T - Tk[c + w];
                             else if (dv < 0 && j > 0) gy = Tk[c - w] - T;
-                            gF -= gamma * (du * gx * sx + dv * gy * sy);
+                            const windTerm = -gamma * (du * gx * sx + dv * gy * sy);
+                            gF += windTerm;
+                            if (researchP3) researchP3.windTransport_Wm2 += p3Weight(c) * windTerm / NT;
                         }
-                        if (qAt) gF += qAt[k * G + c] * (1 - f);
-                        if (latK) gF += latK[k * G + c];
+                        if (qAt) {
+                            const oceanTerm = qAt[k * G + c] * (1 - f);
+                            gF += oceanTerm;
+                            if (researchP3) researchP3.oceanHeating_Wm2 += p3Weight(c) * oceanTerm / NT;
+                        }
+                        if (latK) {
+                            gF += latK[k * G + c];
+                            if (researchP3) researchP3.snowLatent_Wm2 += p3Weight(c) * latK[k * G + c] / NT;
+                        }
                         F0[c] += gF; F1r[c] += gF * co; F1i[c] -= gF * sn; F2r[c] += gF * co2; F2i[c] -= gF * sn2;
                         if (pinNow && pinC[c] > 0) {
                             // (the seasons only: over the year the melt's heat comes back, so the mean is left alone —
@@ -841,8 +866,25 @@ export function energyBalanceTemperature({ tiltDeg = 23.44 } = {}) {
             refineForDrawing(g, core, ratio, domeG, domeDraw, 0, landCoarse, 0, Infinity);   // (from the land; an island far out, its own)
             return (drawn = { seaSL, seaIceOpen, domeDraw });
         };
+        if (researchP3) {
+            let outgoing = 0, rhs = 0, sum = 0;
+            for (let c = 0; c < G; c++) {
+                const wt = p3Weight(c);
+                sum += wt;
+                outgoing += wt * (P.TEMP_OLR_A + P.TEMP_OLR_B * c0[c]);
+                rhs += wt * (F0[c] - P.TEMP_OLR_B * c0[c]);
+            }
+            for (const key of ["absorbedSolar_Wm2", "topSolar_Wm2", "oceanHeating_Wm2", "windTransport_Wm2", "snowLatent_Wm2"]) {
+                researchP3[key] /= researchP3.areaWeight;
+            }
+            researchP3.OLRlinear_Wm2 = outgoing / sum;
+            researchP3.solverMeanResidual_Wm2 = rhs / sum;
+            researchP3.SWminusOLR_Wm2 = researchP3.absorbedSolar_Wm2 - researchP3.OLRlinear_Wm2;
+            researchP3.note = "Approximate final-iteration diagnostics. Wind transport is advective and need not integrate to zero; soil/snow seasonal and final air feedback are parameterized. Not a global energy closure proof.";
+        }
         const state = { step: g.step, c0, c1r, c1i, c2r, c2i, snowYear, perennial };
         const out = { T, monthly, monthlySL, iceFrac: iceCore, domeKm: domeCore, lapse: lapseCore, inversion, inversionSpring, state, solverStats: stats, profile: prof, ms: performance.now() - t0, source: 'energy balance' };
+        if (researchP3) out.researchP3 = researchP3;
         return Object.defineProperties(out, {
             seaIce: { get: seaIceOf, enumerable: true },
             seaIceOpen: { get: () => drawnOf().seaIceOpen, enumerable: true },
