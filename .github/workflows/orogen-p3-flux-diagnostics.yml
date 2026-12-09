@@ -1,0 +1,35 @@
+name: Orogen P3 experimental flux diagnostics
+on:
+  push:
+    branches: [research/orogen-p3-flux-diagnostics-20261209]
+    paths:
+      - research/p3_synthetic_smoke.mjs
+      - v2/js/climate/rain.js
+      - v2/js/climate/temperature.js
+      - .github/workflows/orogen-p3-flux-diagnostics.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute P3 probes on synthetic 4 degree planet
+        run: |
+          mkdir -p "$RUNNER_TEMP/orogen-p3"
+          node research/p3_synthetic_smoke.mjs | tee "$RUNNER_TEMP/orogen-p3/synthetic.json"
+      - name: Require metadata and diagnostics
+        run: |
+          node -e 'const fs=require("node:fs");let p=JSON.parse(fs.readFileSync(process.argv[1]));if(p.classification!=="SYNTHETIC_4DEG_SMOKE_NOT_OROGEN_CANON"||!p.rain||!p.energy)process.exit(1)' "$RUNNER_TEMP/orogen-p3/synthetic.json"
+      - name: Publish JSON evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orogen-p3-synthetic-${{ github.sha }}
+          path: ${{ runner.temp }}/orogen-p3/synthetic.json
+          retention-days: 30
