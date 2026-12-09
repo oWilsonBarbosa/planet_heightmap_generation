@@ -34,7 +34,7 @@ const surface={
   meanLandKm:vec(data.grid.meanLandKm),
   meanKm:vec(data.grid.meanKm),
 };
-const input={xyz:new Float32Array(3*G),elevKm:new Float32Array(G),land:new Uint8Array(G)};
+const input={xyz:new Float32Array(3*G),elevKm:new Float32Array(G),land:new Uint8Array(G),axes:'z-up'};
 for(let j=0;j<g.h;j++)for(let i=0;i<g.w;i++){
   const c=j*g.w+i, phi=g.lat[j]*Math.PI/180,theta=g.lon[i]*Math.PI/180;
   const cos=Math.cos(phi);
