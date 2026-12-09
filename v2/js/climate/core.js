@@ -69,7 +69,19 @@ export function computeClimate(input, options = {}) {
     lap('cell positions');
 
     // 2. The surface as the grid sees it
-    const surface = aggregateSurface(grid, lat, lon, input.elevKm, land);
+    // Research-only replay: take the exact exported land fractions/mean land
+    // heights from the official 10M 1-degree climate grid, and a separately
+    // identified approximation of mean total height. Disabled by default.
+    // This does not change the canonical generator's normal execution.
+    const surface = o.researchFluxDiagnostics === true && o.researchSurfaceOverride
+        ? o.researchSurfaceOverride
+        : aggregateSurface(grid, lat, lon, input.elevKm, land);
+    if (o.researchFluxDiagnostics === true && o.researchSurfaceOverride) {
+        for (const name of ["landFrac", "meanLandKm", "meanKm"]) {
+            if (!surface[name] || surface[name].length !== G)
+                throw new Error("researchSurfaceOverride: invalid " + name);
+        }
+    }
     lap('surface → grid');
 
     // 3. The climate at K points in the year — from the stages (winds → temperature → rain; each reads only earlier
