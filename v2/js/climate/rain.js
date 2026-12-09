@@ -666,10 +666,27 @@ export function columnWaterRain() {
         // the mountains' share of the rain: the year's rain with them over the year's without (1: none; > 1 the windward
         // slopes, < 1 the rain shadows) — for display (the Rain Shadow layer); and each anchor's own (orographicK), for
         // its seasons
+        // RESEARCH P3 — opt-in, area-weighted diagnostic of rain post-processing.
+        // The grid-stage evaporation has no matching post-processing; these ratios
+        // must not be interpreted as a full water-budget closure.
+        const probeOn = ctx.options?.researchFluxDiagnostics === true;
+        const weighted = (field) => {
+            let area = 0, value = 0;
+            for (let j = 0; j < core.h; j++) {
+                const w = Math.cos(core.lat[j] * Math.PI / 180);
+                for (let c = j * core.w; c < (j + 1) * core.w; c++) {
+                    area += w;
+                    for (let k = 0; k < K; k++) value += w * field[k * core.size + c] / K;
+                }
+            }
+            return value / area * 12;  // each anchor value represents a month
+        };
+        const researchP3 = probeOn ? { stage: "rain", gridStepDeg: core.step, anchors: K, PsolverMmPerYear: weighted(Pout), EsolverMmPerYear: weighted(Eout) } : null;
         const before = new Float64Array(core.size), beforeK = new Float32Array(Pout.length);
         for (let k = 0; k < K; k++) for (let c = 0; c < core.size; c++) before[c] += beforeK[k * core.size + c] = Math.max(0, Pout[k * core.size + c]);
         if (P_.RAIN_SLOPE_FACTOR > 0 || P_.RAIN_LEE_PER_KM > 0 || P_.RAIN_ISLAND_BOOST > 0) orographicRain(ctx, core, g, ratio, uA, vA, share, eadyOut, Pout, K, tA);
         for (let i = 0; i < Pout.length; i++) if (!(Pout[i] > 0)) Pout[i] = 0;
+        if (researchP3) researchP3.PafterOroMmPerYear = weighted(Pout);
         const orographic = new Float32Array(core.size), orographicK = new Float32Array(Pout.length);
         for (let c = 0; c < core.size; c++) {
             let after = 0;
@@ -701,6 +718,7 @@ export function columnWaterRain() {
                 }
             }
         }
+        if (researchP3) researchP3.PafterFrontMmPerYear = weighted(Pout);
         // The air brings only so much water: a 1° cell's year of rain above RAIN_SUPPLY_START_MM is drawn toward
         // RAIN_SUPPLY_MAX_MM (tanh; every month by the same factor, its seasons kept), where that is set. Earth's wettest 1°
         // cells get ≈ 7.5 m a year, and the climate gives them that, bound or none; a broad coastal range in moist trade
@@ -717,8 +735,15 @@ export function columnWaterRain() {
                 for (let k = 0; k < K; k++) Pout[k * core.size + c] *= f;
             }
         }
+        if (researchP3) {
+            researchP3.PfinalMmPerYear = weighted(Pout);
+            researchP3.finalMinusE_mmPerYear = researchP3.PfinalMmPerYear - researchP3.EsolverMmPerYear;
+            researchP3.postprocessingDelta_mmPerYear = researchP3.PfinalMmPerYear - researchP3.PsolverMmPerYear;
+            researchP3.note = "Endpoint P and solver E are not a closed atmosphere-soil budget; diagnostic only.";
+        }
         const out = { P: Pout, W: Wout, E: Eout, r: Rout, orographic, orographicK, eady: eadyOut, balance: results.map(r => r.balance), cycles, newton,
             state: { step: g.step, Wk }, profile: prof, ms: performance.now() - t0, source: 'column water' };
+        if (researchP3) out.researchP3 = researchP3;
         if (globalThis.RAIN_DEBUG) out.debug = { g, prep, Wk, results, land, hgt };
         return out;
     };
