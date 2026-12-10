@@ -86,6 +86,88 @@ const compare=(key,canonical)=>{
   return{bias:bias/ww,rmse:Math.sqrt(sq/ww),minDifference:min,maxDifference:max,modelMean:a/ww,referenceMean:b/ww};
 };
 const t=compare('T',data.canonical.Tsl),p=compare('P',data.canonical.P);
+
+/**
+ * P3-B spatial diagnostics. All comparisons are 1-degree/12-month climatologies,
+ * not independent observations. Masks are treated as context, never causation.
+ */
+function spatialDiagnostics() {
+  const topN=40, hotspots=[], strata=new Map();
+  let globalW=0, maskDeltaW=0, maskDeltaAreaW=0, landAreaW=0, areaW=0;
+  const finalLand=data.grid.finalLandFrac, empty=data.grid.emptyCenter;
+  if(!Array.isArray(finalLand)||finalLand.length!==G||!Array.isArray(empty)||empty.length!==G) {
+    throw Error('P3-B needs finalLandFrac and emptyCenter from prepared grid');
+  }
+  const binLabel=(c,delta,emptyCenter)=>{
+    const lf=surface.landFrac[c],alt=surface.meanLandKm[c];
+    const geo=lf>=.95?'land':lf<=.05?'ocean':'coast';
+    const elev=lf>.05?(alt>=2?'highland_2kmplus':alt>=.5?'elevated_0p5to2km':'lowland'):'sea';
+    const diff=delta>=.25?'mask_25plus':delta>=.05?'mask_05to25':'mask_lt05';
+    return {geo,elev,diff,empty:emptyCenter?'missing_center':'sampled_center'};
+  };
+  const acc=(key,w,dt,dp)=>{
+    let a=strata.get(key);
+    if(!a){a={weightedArea:0,temperatureSSE:0,temperatureBias:0,precipSSE:0,precipBias:0,temperatureExtreme:0,precipExtreme:0,nCellMonths:0};strata.set(key,a);}
+    a.weightedArea+=w; a.temperatureSSE+=w*dt*dt;a.temperatureBias+=w*dt;
+    a.precipSSE+=w*dp*dp;a.precipBias+=w*dp;
+    a.temperatureExtreme=Math.max(a.temperatureExtreme,Math.abs(dt));
+    a.precipExtreme=Math.max(a.precipExtreme,Math.abs(dp));
+    a.nCellMonths++;
+  };
+  const push=(h)=>{
+    hotspots.push(h);
+    if(hotspots.length>topN*12){
+      hotspots.sort((a,b)=>Math.max(b.absT/3,b.absP/100)-Math.max(a.absT/3,a.absP/100));
+      hotspots.length=topN*6;
+    }
+  };
+  const modelT=output.months.T,modelP=output.months.P,lapse=exact.lapseRateCPerKm;
+  for(let j=0;j<g.h;j++){
+    const w=rowWeight(j);
+    for(let i=0;i<g.w;i++){
+      const c=j*g.w+i,delta=Math.abs(surface.landFrac[c]-finalLand[c]),bins=binLabel(c,delta,empty[c]);
+      globalW+=w; maskDeltaW+=w*delta;landAreaW+=w*surface.landFrac[c];areaW+=w;
+      if(delta>=.25)maskDeltaAreaW+=w;
+      for(let m=0;m<12;m++){
+        const mt=modelT[idx(c,m)]+lapse*Math.max(0,Number.isFinite(surface.meanLandKm[c])?surface.meanLandKm[c]:0);
+        const mp=modelP[idx(c,m)];
+        const dt=mt-data.canonical.Tsl[c][m],dp=mp-data.canonical.P[c][m];
+        if(!Number.isFinite(dt)||!Number.isFinite(dp))throw Error('Nonfinite comparison: '+c+'/'+m);
+        const weighted=w/12;
+        acc('global',weighted,dt,dp);
+        for(const [kind,label] of Object.entries(bins))acc(kind+':'+label,weighted,dt,dp);
+        if(Math.abs(dt)>1||Math.abs(dp)>100||delta>=.25){
+          push({cell:c,month:m+1,lat:g.lat[j],lon:g.lon[i],deltaMask:delta,
+            originalLandFrac:surface.landFrac[c],finalLandFrac:finalLand[c],
+            meanLandKm:Number.isFinite(surface.meanLandKm[c])?surface.meanLandKm[c]:null,
+            meanKmPostFinish:surface.meanKm[c],missingCenter:!!empty[c],
+            dT_C:dt,dP_mm:dp,absT:Math.abs(dt),absP:Math.abs(dp)});
+        }
+      }
+    }
+  }
+  const stats=(v)=>({
+    weightedArea:v.weightedArea,cellMonths:v.nCellMonths,
+    tempBiasC:v.temperatureBias/v.weightedArea,tempRmseC:Math.sqrt(v.temperatureSSE/v.weightedArea),
+    precipBiasMmMonth:v.precipBias/v.weightedArea,precipRmseMmMonth:Math.sqrt(v.precipSSE/v.weightedArea),
+    tempExtremeC:v.temperatureExtreme,precipExtremeMmMonth:v.precipExtreme,
+  });
+  const rank=(metric)=>hotspots.slice().sort((a,b)=>Math.abs(b[metric])-Math.abs(a[metric])).slice(0,topN).map(h=>{
+    const {absT,absP,...record}=h;return record;
+  });
+  const records=Object.fromEntries([...strata.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,stats(v)]));
+  return {
+    classification:'EXPLORATORY_SPATIAL_DIAGNOSTICS_NOT_CAUSAL',
+    weightedMeanAbsoluteLandMaskDifference:maskDeltaW/globalW,
+    weightedFractionGridMaskDifference25Plus:maskDeltaAreaW/globalW,
+    referenceLandFractionAreaWeighted:landAreaW/areaW,
+    strata:records,
+    worstAbsoluteTemperature:rank('absT'),
+    worstAbsolutePrecipitation:rank('absP'),
+    warning:'Mask deltas compare native climate-stage landFrac with reconstructed post-finish region fraction. Outliers in precipitation may be affected by model nonlinearity, terrain stage, and spatial sampling; no causality is established.',
+  };
+}
+
 const result={
   classification:'CANON_10M_1DEG_REPLAY_APPROX_NOT_ORIGINAL_GENERATOR',
   sourceId:data.planetCode,
@@ -100,6 +182,7 @@ const result={
   },
   rain:diagnostics.rain.researchP3,
   energy:diagnostics.temperature.researchP3,
+  spatial:spatialDiagnostics(),
   differencesFromNativeMonthly:{
     temperatureSeaLevelCorrected_vs_CanonicalTsl:t,
     precipitation_vs_CanonicalP:p,
