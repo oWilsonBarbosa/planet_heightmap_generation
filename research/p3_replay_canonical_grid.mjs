@@ -92,7 +92,7 @@ const t=compare('T',data.canonical.Tsl),p=compare('P',data.canonical.P);
  * not independent observations. Masks are treated as context, never causation.
  */
 function spatialDiagnostics() {
-  const topN=40, hotspots=[], strata=new Map();
+  const topN=40, topT=[], topP=[], topMask=[], strata=new Map();
   let globalW=0, maskDeltaW=0, maskDeltaAreaW=0, landAreaW=0, areaW=0;
   const finalLand=data.grid.finalLandFrac, empty=data.grid.emptyCenter;
   if(!Array.isArray(finalLand)||finalLand.length!==G||!Array.isArray(empty)||empty.length!==G) {
@@ -114,12 +114,11 @@ function spatialDiagnostics() {
     a.precipExtreme=Math.max(a.precipExtreme,Math.abs(dp));
     a.nCellMonths++;
   };
-  const push=(h)=>{
-    hotspots.push(h);
-    if(hotspots.length>topN*12){
-      hotspots.sort((a,b)=>Math.max(b.absT/3,b.absP/100)-Math.max(a.absT/3,a.absP/100));
-      hotspots.length=topN*6;
-    }
+  const keepTop=(arr,h,field)=>{
+    if(arr.length<topN){arr.push(h);return;}
+    let minIdx=0;
+    for(let k=1;k<arr.length;k++)if(arr[k][field]<arr[minIdx][field])minIdx=k;
+    if(h[field]>arr[minIdx][field])arr[minIdx]=h;
   };
   const modelT=output.months.T,modelP=output.months.P,lapse=exact.lapseRateCPerKm;
   for(let j=0;j<g.h;j++){
@@ -137,11 +136,14 @@ function spatialDiagnostics() {
         acc('global',weighted,dt,dp);
         for(const [kind,label] of Object.entries(bins))acc(kind+':'+label,weighted,dt,dp);
         if(Math.abs(dt)>1||Math.abs(dp)>100||delta>=.25){
-          push({cell:c,month:m+1,lat:g.lat[j],lon:g.lon[i],deltaMask:delta,
+          const hot={cell:c,month:m+1,lat:g.lat[j],lon:g.lon[i],deltaMask:delta,
             originalLandFrac:surface.landFrac[c],finalLandFrac:finalLand[c],
             meanLandKm:Number.isFinite(surface.meanLandKm[c])?surface.meanLandKm[c]:null,
             meanKmPostFinish:surface.meanKm[c],missingCenter:!!empty[c],
-            dT_C:dt,dP_mm:dp,absT:Math.abs(dt),absP:Math.abs(dp)});
+            dT_C:dt,dP_mm:dp,absT:Math.abs(dt),absP:Math.abs(dp)};
+          keepTop(topT,hot,'absT');
+          keepTop(topP,hot,'absP');
+          if(delta>=.25)keepTop(topMask,hot,'deltaMask');
         }
       }
     }
@@ -152,7 +154,7 @@ function spatialDiagnostics() {
     precipBiasMmMonth:v.precipBias/v.weightedArea,precipRmseMmMonth:Math.sqrt(v.precipSSE/v.weightedArea),
     tempExtremeC:v.temperatureExtreme,precipExtremeMmMonth:v.precipExtreme,
   });
-  const rank=(metric)=>hotspots.slice().sort((a,b)=>Math.abs(b[metric])-Math.abs(a[metric])).slice(0,topN).map(h=>{
+  const rank=(items,metric)=>items.slice().sort((a,b)=>Math.abs(b[metric])-Math.abs(a[metric])).slice(0,topN).map(h=>{
     const {absT,absP,...record}=h;return record;
   });
   const records=Object.fromEntries([...strata.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,stats(v)]));
@@ -162,8 +164,9 @@ function spatialDiagnostics() {
     weightedFractionGridMaskDifference25Plus:maskDeltaAreaW/globalW,
     referenceLandFractionAreaWeighted:landAreaW/areaW,
     strata:records,
-    worstAbsoluteTemperature:rank('absT'),
-    worstAbsolutePrecipitation:rank('absP'),
+    worstAbsoluteTemperature:rank(topT,'absT'),
+    worstAbsolutePrecipitation:rank(topP,'absP'),
+    worstMaskDifference:rank(topMask,'deltaMask'),
     warning:'Mask deltas compare native climate-stage landFrac with reconstructed post-finish region fraction. Outliers in precipitation may be affected by model nonlinearity, terrain stage, and spatial sampling; no causality is established.',
   };
 }
